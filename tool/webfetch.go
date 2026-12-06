@@ -31,6 +31,11 @@ type WebFetchConfig struct {
 	// InsecureTLS skips TLS certificate verification entirely (equivalent to
 	// curl -k). A blunt fallback when no CA cert is available; prefer CACert.
 	InsecureTLS bool
+	// TimeoutMs bounds one fetch (default 30000).
+	TimeoutMs int
+	// MaxOutputChars caps the model-facing output in characters, header included
+	// (default 200000). The response body itself stays bounded by maxFetchBytes.
+	MaxOutputChars int
 }
 
 // NewWebFetch builds the WebFetch tool: fetches a URL over HTTP(S) and returns
@@ -61,7 +66,7 @@ func NewWebFetch(cfg WebFetchConfig) CoreTool {
 			_ = json.Unmarshal(input, &in)
 			return permission.AskUser("fetch external URL: " + in.URL)
 		},
-		Run: webFetchRunner(cfg),
+		Run: webFetchRunner(cfg, fetchTimeout(cfg.TimeoutMs), fetchMaxOutput(cfg.MaxOutputChars)),
 	})
 }
 
@@ -155,7 +160,25 @@ func staticAssetExt(rawURL string) string {
 	return ""
 }
 
-func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *ToolContext) (Result, error) {
+// fetchTimeout resolves the per-fetch budget, defaulting to 30s.
+func fetchTimeout(ms int) time.Duration {
+	if ms <= 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// fetchMaxOutput resolves the output cap, defaulting to 200000 characters — the
+// same bound the harness web tool uses, leaving headroom above a provider's own
+// body cap while still bounding what one fetch can cost in context.
+func fetchMaxOutput(chars int) int {
+	if chars <= 0 {
+		return 200000
+	}
+	return chars
+}
+
+func webFetchRunner(cfg WebFetchConfig, timeout time.Duration, maxOutputChars int) func(context.Context, json.RawMessage, *ToolContext) (Result, error) {
 	client := newFetchClient(cfg)
 	// direct is the no-proxy fallback used when a proxied fetch fails for a
 	// proxy-caused reason (closed tunnel / failed CONNECT / TLS or HTTP2 mismatch):
@@ -179,7 +202,7 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		if ext := staticAssetExt(in.URL); ext != "" {
 			return Errorf("Error: WebFetch does not fetch static assets (" + ext + " file). It reads HTML pages, documentation, and API responses — not linked resources like scripts, styles, images, or fonts. Fetch the page that references this asset instead."), nil
 		}
-		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		req, err := http.NewRequestWithContext(cctx, http.MethodGet, in.URL, nil)
 		if err != nil {
@@ -231,7 +254,7 @@ func webFetchRunner(cfg WebFetchConfig) func(context.Context, json.RawMessage, *
 		} else {
 			out = string(body)
 		}
-		return Text(truncate(header+strings.TrimSpace(out), 50000)), nil
+		return Text(truncate(header+strings.TrimSpace(out), maxOutputChars)), nil
 	}
 }
 

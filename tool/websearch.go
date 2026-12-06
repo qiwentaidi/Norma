@@ -75,6 +75,14 @@ type WebSearchConfig struct {
 	MaxResults      int
 	MaxQueries      int
 	SummaryMaxChars int
+	// Count caps results per provider request (default 10, clamped to 1..50).
+	// It is the provider-side bound: a request asking for fewer results wins, so
+	// the effective per-query limit is min(MaxResults, Count) — the same two-layer
+	// cap the harness search provider applies.
+	Count int
+	// SearchTimeoutMs bounds one web_search call (default 30000). A backend that
+	// runs a model turn per search needs this raised by its host.
+	SearchTimeoutMs int
 
 	// Proxy, when set, routes search requests through this http(s) proxy URL —
 	// useful when the search endpoint is only reachable via a proxy. Empty = direct.
@@ -94,6 +102,9 @@ const (
 	defaultSearchMaxResults      = 10
 	defaultSearchMaxQueries      = 10
 	defaultSearchSummaryMaxChars = 800
+	defaultSearchCount           = 10
+	maxSearchCount               = 50
+	defaultSearchTimeoutMs       = 30000
 	searchOutputCap              = 50000
 )
 
@@ -122,6 +133,17 @@ func NewWebSearch(cfg WebSearchConfig) (CoreTool, error) {
 	summaryMax := cfg.SummaryMaxChars
 	if summaryMax <= 0 {
 		summaryMax = defaultSearchSummaryMaxChars
+	}
+	count := cfg.Count
+	if count <= 0 {
+		count = defaultSearchCount
+	}
+	if count > maxSearchCount {
+		count = maxSearchCount
+	}
+	timeoutMs := cfg.SearchTimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = defaultSearchTimeoutMs
 	}
 	return Build(Spec{
 		Name: "web_search",
@@ -154,7 +176,7 @@ func NewWebSearch(cfg WebSearchConfig) (CoreTool, error) {
 			_ = json.Unmarshal(input, &in)
 			return permission.AskUser("web search: " + strings.Join(in.Queries, " | "))
 		},
-		Run: webSearchRunner(prov, maxResults, maxQueries, summaryMax),
+		Run: webSearchRunner(prov, maxResults, maxQueries, summaryMax, count, time.Duration(timeoutMs)*time.Millisecond),
 	}), nil
 }
 
@@ -269,7 +291,7 @@ func parseSearchQueries(raw []string, maxQueries int) ([]string, error) {
 // webSearchRunner executes the search and renders it for the model. The
 // deployment bounds are captured here, so the tool's advertised schema and its
 // runtime cap can never drift apart.
-func webSearchRunner(prov searchProvider, maxResults, maxQueries, summaryMax int) func(context.Context, json.RawMessage, *ToolContext) (Result, error) {
+func webSearchRunner(prov searchProvider, maxResults, maxQueries, summaryMax, count int, timeout time.Duration) func(context.Context, json.RawMessage, *ToolContext) (Result, error) {
 	return func(ctx context.Context, input json.RawMessage, _ *ToolContext) (Result, error) {
 		var in struct {
 			Queries []string `json:"queries"`
@@ -282,15 +304,11 @@ func webSearchRunner(prov searchProvider, maxResults, maxQueries, summaryMax int
 			return Errorf("Error: " + err.Error()), nil
 		}
 		// Hard wall-clock cap so a slow/rate-limited backend can't hang the agent
-		// loop. A backend that runs a model call per search (deepseek) declares a
-		// longer cap of its own; plain HTTP backends keep the 30s default.
-		wall := 30 * time.Second
-		if tp, ok := prov.(interface{ Timeout() time.Duration }); ok {
-			wall = tp.Timeout()
-		}
-		cctx, cancel := context.WithTimeout(ctx, wall)
+		// loop. This is the tool budget, not the provider's own HTTP timeout: a
+		// backend that runs a model turn per search needs SearchTimeoutMs raised.
+		cctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		results, truncated, err := runSearchQueries(cctx, prov, queries, maxResults)
+		results, truncated, err := runSearchQueries(cctx, prov, queries, maxResults, count)
 		if err != nil {
 			return Errorf(fmt.Sprintf("Error searching web via %s: %s", prov.Name(), err.Error())), nil
 		}
@@ -301,9 +319,19 @@ func webSearchRunner(prov searchProvider, maxResults, maxQueries, summaryMax int
 // runSearchQueries performs one or more searches. A single query keeps the
 // provider's exact result; several run concurrently, and one failure cancels its
 // siblings. The merged result is capped at maxResults.
-func runSearchQueries(ctx context.Context, prov searchProvider, queries []string, maxResults int) ([]SearchResult, bool, error) {
+// effectiveQueryLimit applies the two-layer cap: the provider is asked for at most
+// Count results, and a request wanting fewer gets what it asked for.
+func effectiveQueryLimit(maxResults, count int) int {
+	if count > 0 && count < maxResults {
+		return count
+	}
+	return maxResults
+}
+
+func runSearchQueries(ctx context.Context, prov searchProvider, queries []string, maxResults, count int) ([]SearchResult, bool, error) {
+	limit := effectiveQueryLimit(maxResults, count)
 	if len(queries) == 1 {
-		results, err := prov.Search(ctx, queries[0], maxResults)
+		results, err := prov.Search(ctx, queries[0], limit)
 		if err != nil {
 			return nil, false, err
 		}
@@ -318,7 +346,7 @@ func runSearchQueries(ctx context.Context, prov searchProvider, queries []string
 		wg.Add(1)
 		go func(i int, q string) {
 			defer wg.Done()
-			results, err := prov.Search(batchCtx, q, maxResults)
+			results, err := prov.Search(batchCtx, q, limit)
 			if err != nil {
 				errs[i] = err
 				cancel() // a failed query aborts its siblings
@@ -943,11 +971,6 @@ type deepseekProvider struct {
 }
 
 func (p *deepseekProvider) Name() string { return "deepseek" }
-
-// Timeout overrides the runner's default cap: this backend runs a full model
-// inference (plus the server-side search) per call, so it needs far more room
-// than a plain search HTTP request.
-func (p *deepseekProvider) Timeout() time.Duration { return 120 * time.Second }
 
 func (p *deepseekProvider) Search(ctx context.Context, query string, limit int) ([]SearchResult, error) {
 	// One server-side search returns ~10 hits; allow a second round only when the

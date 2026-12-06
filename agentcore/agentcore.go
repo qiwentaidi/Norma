@@ -132,6 +132,16 @@ type Options struct {
 	QwenSearchBaseURL string
 	QwenSearchAPIKey  string
 	QwenSearchModel   string
+	// WebSearchCount caps results per provider request (default 10, 1..50); a
+	// smaller WebSearchMaxResults on one call wins (two-layer cap).
+	WebSearchCount int
+	// WebSearchTimeoutMs bounds one web_search call (default 30000).
+	WebSearchTimeoutMs int
+	// WebFetchTimeoutMs / WebFetchMaxOutputChars bound one WebFetch call
+	// (defaults 30000 and 200000).
+	WebFetchTimeoutMs      int
+	WebFetchMaxOutputChars int
+
 	// WebSearchMaxResults / WebSearchMaxQueries / WebSearchSummaryMaxChars bound
 	// the web_search tool's model-facing output (sources per call, queries per
 	// call, characters per source summary). Zero uses the tool's own defaults.
@@ -302,14 +312,14 @@ func NewSession(opts Options) *Session {
 		tools = append(tools, opts.Skills.Tool())
 	}
 	if opts.EnableWebFetch {
-		tools = append(tools, tool.NewWebFetch(tool.WebFetchConfig{Proxy: opts.WebFetchProxy, CACert: opts.WebFetchCACert, InsecureTLS: opts.WebFetchInsecureTLS}))
+		tools = append(tools, tool.NewWebFetch(tool.WebFetchConfig{Proxy: opts.WebFetchProxy, CACert: opts.WebFetchCACert, InsecureTLS: opts.WebFetchInsecureTLS, TimeoutMs: opts.WebFetchTimeoutMs, MaxOutputChars: opts.WebFetchMaxOutputChars}))
 	}
 	if opts.EnableWebSearch {
 		// A misconfigured backend (unknown name, or a backend whose key is
 		// missing) drops the tool rather than failing the whole session — the
 		// rest of the agent stays usable — but the host is told, so a missing
 		// web_search is never silent.
-		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{MaxResults: opts.WebSearchMaxResults, MaxQueries: opts.WebSearchMaxQueries, SummaryMaxChars: opts.WebSearchSummaryMaxChars, Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, QwenBaseURL: opts.QwenSearchBaseURL, QwenAPIKey: opts.QwenSearchAPIKey, QwenModel: opts.QwenSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
+		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{MaxResults: opts.WebSearchMaxResults, MaxQueries: opts.WebSearchMaxQueries, SummaryMaxChars: opts.WebSearchSummaryMaxChars, Count: opts.WebSearchCount, SearchTimeoutMs: opts.WebSearchTimeoutMs, Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, QwenBaseURL: opts.QwenSearchBaseURL, QwenAPIKey: opts.QwenSearchAPIKey, QwenModel: opts.QwenSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
 			tools = append(tools, ws)
 		} else {
 			s.warn("web_search is enabled but unavailable: " + err.Error())

@@ -1,8 +1,12 @@
 package tool
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestParseSearchQueries(t *testing.T) {
@@ -106,5 +110,51 @@ func TestFormatSearchOutputTruncatedNote(t *testing.T) {
 	empty := formatSearchOutput("ddgs", []string{"q"}, nil, false, 800)
 	if !strings.Contains(empty, "No results found") {
 		t.Fatalf("empty result copy: %q", empty)
+	}
+}
+
+func TestEffectiveQueryLimit(t *testing.T) {
+	cases := []struct{ maxResults, count, want int }{
+		{10, 10, 10},
+		{10, 3, 3},  // provider count is the tighter bound
+		{4, 10, 4},  // request asked for fewer than the provider count
+		{10, 0, 10}, // unset count falls back to the request bound
+	}
+	for _, tc := range cases {
+		if got := effectiveQueryLimit(tc.maxResults, tc.count); got != tc.want {
+			t.Fatalf("effectiveQueryLimit(%d,%d)=%d want %d", tc.maxResults, tc.count, got, tc.want)
+		}
+	}
+}
+
+type stubProvider struct {
+	mu      sync.Mutex
+	name    string
+	limit   int
+	calls   int
+	results []SearchResult
+}
+
+func (p *stubProvider) Name() string { return p.name }
+
+func (p *stubProvider) Search(_ context.Context, _ string, limit int) ([]SearchResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.calls++
+	p.limit = limit
+	return p.results, nil
+}
+
+func TestRunnerAppliesProviderCount(t *testing.T) {
+	stub := &stubProvider{name: "stub", results: []SearchResult{{URL: "https://x/1"}, {URL: "https://x/2"}}}
+	run := webSearchRunner(stub, 10, 10, 800, 3, 5*time.Second)
+	if _, err := run(context.Background(), json.RawMessage(`{"queries":["a"]}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if stub.limit != 3 {
+		t.Fatalf("provider asked for %d results, want 3 (Count wins under MaxResults)", stub.limit)
+	}
+	if len(stub.results) != 2 {
+		t.Fatal("fixture changed")
 	}
 }
