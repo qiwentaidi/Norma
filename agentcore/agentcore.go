@@ -132,6 +132,13 @@ type Options struct {
 	QwenSearchBaseURL string
 	QwenSearchAPIKey  string
 	QwenSearchModel   string
+	// WebSearchMaxResults / WebSearchMaxQueries / WebSearchSummaryMaxChars bound
+	// the web_search tool's model-facing output (sources per call, queries per
+	// call, characters per source summary). Zero uses the tool's own defaults.
+	WebSearchMaxResults      int
+	WebSearchMaxQueries      int
+	WebSearchSummaryMaxChars int
+
 	// WebSearchProxy, when set, routes web_search requests through this http(s)
 	// proxy URL — useful when the search endpoint is only reachable via a proxy.
 	WebSearchProxy string
@@ -302,7 +309,7 @@ func NewSession(opts Options) *Session {
 		// missing) drops the tool rather than failing the whole session — the
 		// rest of the agent stays usable — but the host is told, so a missing
 		// web_search is never silent.
-		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, QwenBaseURL: opts.QwenSearchBaseURL, QwenAPIKey: opts.QwenSearchAPIKey, QwenModel: opts.QwenSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
+		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{MaxResults: opts.WebSearchMaxResults, MaxQueries: opts.WebSearchMaxQueries, SummaryMaxChars: opts.WebSearchSummaryMaxChars, Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, QwenBaseURL: opts.QwenSearchBaseURL, QwenAPIKey: opts.QwenSearchAPIKey, QwenModel: opts.QwenSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
 			tools = append(tools, ws)
 		} else {
 			s.warn("web_search is enabled but unavailable: " + err.Error())
