@@ -42,6 +42,13 @@ type WebSearchConfig struct {
 	// server-side web search, one model call per search; kept for compatibility).
 	// Empty defaults to "ddgs".
 	Backend string
+	// "cleversee" uses the Aliyun UnifiedSearch API. Engine defaults to CNLiteBasic.
+	CleverSeeAPIKey, CleverSeeEngine string
+	// "searxng" requires an instance with the JSON search format enabled.
+	SearXNGBaseURL string
+	// Fallback is optional and receives the same query if the primary fails.
+	// Configure its own credentials and transport. Nested fallback is unsupported.
+	Fallback *WebSearchConfig
 	// BraveAPIKey authenticates the "brave-free" backend. Required (and only
 	// used) when Backend == "brave-free".
 	BraveAPIKey string
@@ -184,12 +191,32 @@ func NewWebSearch(cfg WebSearchConfig) (CoreTool, error) {
 // WebSearchProbe). One http.Client honors the proxy / TLS config. Returns an error
 // on an unknown backend, or brave-free without a key.
 func newSearchProvider(cfg WebSearchConfig) (searchProvider, error) {
+	primary, err := singleSearchProvider(cfg)
+	if err != nil || cfg.Fallback == nil {
+		return primary, err
+	}
+	if cfg.Fallback.Fallback != nil {
+		return nil, fmt.Errorf("nested search fallback")
+	}
+	backup, err := singleSearchProvider(*cfg.Fallback)
+	if err != nil {
+		return nil, fmt.Errorf("fallback: %w", err)
+	}
+	if primary.Name() == backup.Name() {
+		return nil, fmt.Errorf("duplicate search backend")
+	}
+	return &fallbackSearch{primary, backup}, nil
+}
+
+func singleSearchProvider(cfg WebSearchConfig) (searchProvider, error) {
 	backend := strings.ToLower(strings.TrimSpace(cfg.Backend))
 	if backend == "" {
 		backend = "ddgs"
 	}
 	client := newFetchClient(WebFetchConfig{Proxy: cfg.Proxy, CACert: cfg.CACert, InsecureTLS: cfg.InsecureTLS})
 	switch backend {
+	case "cleversee", "searxng":
+		return newJSONSearch(backend, cfg, client)
 	case "ddgs":
 		return &ddgsProvider{client: client, endpoint: ddgsEndpoint}, nil
 	case "brave-free":

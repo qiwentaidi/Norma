@@ -125,8 +125,10 @@ type Options struct {
 	// base URL must be the Anthropic-format root — DeepSeek's OpenAI-format
 	// endpoint rejects server tools.
 	DeepSeekSearchBaseURL string
-	DeepSeekSearchAPIKey  string
-	DeepSeekSearchModel   string
+	// WebSearchConfig overrides the individual search options when non-nil.
+	WebSearchConfig      *tool.WebSearchConfig
+	DeepSeekSearchAPIKey string
+	DeepSeekSearchModel  string
 	// QwenSearch* configure the "qwen-search" backend: DashScope's built-in web
 	// search, billed and authenticated like a normal chat call.
 	QwenSearchBaseURL string
@@ -319,7 +321,29 @@ func NewSession(opts Options) *Session {
 		// missing) drops the tool rather than failing the whole session — the
 		// rest of the agent stays usable — but the host is told, so a missing
 		// web_search is never silent.
-		if ws, err := tool.NewWebSearch(tool.WebSearchConfig{MaxResults: opts.WebSearchMaxResults, MaxQueries: opts.WebSearchMaxQueries, SummaryMaxChars: opts.WebSearchSummaryMaxChars, Count: opts.WebSearchCount, SearchTimeoutMs: opts.WebSearchTimeoutMs, Backend: opts.WebSearchBackend, BraveAPIKey: opts.BraveSearchAPIKey, TavilyAPIKey: opts.TavilySearchAPIKey, DeepSeekBaseURL: opts.DeepSeekSearchBaseURL, DeepSeekAPIKey: opts.DeepSeekSearchAPIKey, DeepSeekModel: opts.DeepSeekSearchModel, QwenBaseURL: opts.QwenSearchBaseURL, QwenAPIKey: opts.QwenSearchAPIKey, QwenModel: opts.QwenSearchModel, Proxy: opts.WebSearchProxy, CACert: opts.WebSearchCACert, InsecureTLS: opts.WebSearchInsecureTLS}); err == nil {
+		cfg := tool.WebSearchConfig{
+			MaxResults:      opts.WebSearchMaxResults,
+			MaxQueries:      opts.WebSearchMaxQueries,
+			SummaryMaxChars: opts.WebSearchSummaryMaxChars,
+			Count:           opts.WebSearchCount,
+			SearchTimeoutMs: opts.WebSearchTimeoutMs,
+			Backend:         opts.WebSearchBackend,
+			BraveAPIKey:     opts.BraveSearchAPIKey,
+			TavilyAPIKey:    opts.TavilySearchAPIKey,
+			DeepSeekBaseURL: opts.DeepSeekSearchBaseURL,
+			DeepSeekAPIKey:  opts.DeepSeekSearchAPIKey,
+			DeepSeekModel:   opts.DeepSeekSearchModel,
+			QwenBaseURL:     opts.QwenSearchBaseURL,
+			QwenAPIKey:      opts.QwenSearchAPIKey,
+			QwenModel:       opts.QwenSearchModel,
+			Proxy:           opts.WebSearchProxy,
+			CACert:          opts.WebSearchCACert,
+			InsecureTLS:     opts.WebSearchInsecureTLS,
+		}
+		if opts.WebSearchConfig != nil {
+			cfg = *opts.WebSearchConfig
+		}
+		if ws, err := tool.NewWebSearch(cfg); err == nil {
 			tools = append(tools, ws)
 		} else {
 			s.warn("web_search is enabled but unavailable: " + err.Error())
