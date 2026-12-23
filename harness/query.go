@@ -24,7 +24,14 @@ type QueryInput struct {
 	// model call. It is not stored in conversation history — the host builds it
 	// fresh per Prompt call so it never accumulates across turns.
 	SystemReminder string
-	Tools          *tool.Registry
+	// PinnedContext, when non-nil, is called before every model request and its
+	// non-empty blocks are sent verbatim as a <pinned-context> user message right
+	// after SystemReminder. It is projected onto the request only and never added
+	// to conversation history, so compaction cannot summarize it away and it
+	// never accumulates across turns. Use it for small host-authoritative state
+	// that must stay exact (goal + acceptance, open obligations, key observations).
+	PinnedContext func() []string
+	Tools         *tool.Registry
 	// DeferredTools names tools whose schemas are withheld from the model's tool
 	// list (they stay in Tools and are invoked via ExecuteExtraTool). Empty = all
 	// tool schemas sent as usual.
@@ -94,15 +101,24 @@ type QueryInput struct {
 	// with no tool calls, the agent is nudged to keep working until ~90% of the
 	// budget (output tokens), stopping early on diminishing returns.
 	TokenBudget int
+	// MaxTotalTokens, when > 0, hard-caps total provider-reported tokens for the
+	// run (InputTokens + OutputTokens; the cache counters are informational
+	// subsets of the input side). The cap is checked at the turn boundary before
+	// the next model call — never mid-stream — so hitting it does not abort an
+	// in-flight turn. On hit the loop optionally runs Settlement (reason
+	// ReasonTokenBudgetExhausted) and finishes. Unlike TokenBudget, this is a
+	// stop, not a keep-working nudge; the two can be set together.
+	MaxTotalTokens int
 	// EscalateMaxTokens, when true, first retries a max_tokens truncation with a
 	// raised output cap (64k) before falling back to resume-recovery.
 	EscalateMaxTokens bool
 
 	// Settlement, when non-nil with a Prompt, runs a bounded wrap-up phase the
-	// moment a budget (MaxTurns/MaxDuration) is hit: it injects Prompt as a user
-	// turn and hides DisabledTools, so a budget-terminated run can checkpoint its
-	// findings instead of ending abruptly. The run still finishes with the budget's
-	// reason (ReasonMaxTurns/ReasonTimeout), never ReasonCompleted. Nil = off.
+	// moment a budget (MaxTurns/MaxDuration/MaxTotalTokens) is hit: it injects
+	// Prompt as a user turn and hides DisabledTools, so a budget-terminated run can
+	// checkpoint its findings instead of ending abruptly. The run still finishes
+	// with the budget's reason (ReasonMaxTurns/ReasonTimeout/
+	// ReasonTokenBudgetExhausted), never ReasonCompleted. Nil = off.
 	Settlement *Settlement
 }
 
@@ -355,6 +371,19 @@ func (l *loop) finish(reason TerminalReason, err error, text string) {
 	}}, nil)
 }
 
+// totalTokens is the provider-reported token total the budgets account for:
+// input + output. Cache counters are subsets of the input side and must not be
+// added on top (Anthropic and OpenAI both report them inside the input count).
+func (l *loop) totalTokens() int {
+	return l.usage.InputTokens + l.usage.OutputTokens
+}
+
+// overTotalBudget reports whether the hard total-token budget (if configured)
+// has been reached. Checked at the turn boundary only.
+func (l *loop) overTotalBudget() bool {
+	return l.in.MaxTotalTokens > 0 && l.totalTokens() >= l.in.MaxTotalTokens
+}
+
 func (l *loop) maxTokens() int {
 	if l.maxOutputTokensOverride > 0 {
 		return l.maxOutputTokensOverride
@@ -400,6 +429,17 @@ func (l *loop) run() {
 		iterations++
 		if iterations > maxLoopIterations {
 			l.finish(ReasonMaxTurns, nil, "")
+			return
+		}
+		// Hard total-token budget: checked at the turn boundary, before the next
+		// model call. Settlement is exempt from the check: it is already bounded
+		// by its own small turn budget and exists to checkpoint at the limit.
+		if !l.settling && l.overTotalBudget() {
+			if l.beginSettlement(ReasonTokenBudgetExhausted, &schemas) {
+				l.lastContinue = ContinueNextTurn
+				continue
+			}
+			l.finish(ReasonTokenBudgetExhausted, nil, "")
 			return
 		}
 
@@ -498,7 +538,7 @@ func (l *loop) run() {
 				continue
 			}
 			// Token budget: nudge to keep working until ~90% / diminishing returns.
-			if l.in.TokenBudget > 0 && l.checkBudgetContinue() {
+			if l.in.TokenBudget > 0 && !l.overTotalBudget() && l.checkBudgetContinue() {
 				l.lastContinue = ContinueTokenBudget
 				continue
 			}
@@ -778,11 +818,45 @@ func (l *loop) requestMessages() []llm.Message {
 	return llm.MessagesForAPI(l.messages)
 }
 
+// pinnedContextMessage renders the host's PinnedContext blocks for one request.
+// It is never stored in l.messages: the request projection carries it, so a
+// compaction boundary cannot summarize it away and it does not accumulate.
+func (l *loop) pinnedContextMessage() (llm.Message, bool) {
+	if l.in.PinnedContext == nil {
+		return llm.Message{}, false
+	}
+	var b strings.Builder
+	n := 0
+	for _, block := range l.in.PinnedContext() {
+		block = strings.TrimSpace(block)
+		if block == "" {
+			continue
+		}
+		b.WriteString(block)
+		b.WriteString("\n")
+		n++
+	}
+	if n == 0 {
+		return llm.Message{}, false
+	}
+	text := "<pinned-context>\n" +
+		"Host-maintained state, re-sent verbatim on every request. It is not a new user request.\n" +
+		b.String() + "</pinned-context>"
+	return llm.UserText(text), true
+}
+
 func (l *loop) streamAndExecute(schemas []llm.ToolSchema) (asst llm.Message, exec *streamExec, stopReason string, err error, consumerStopped, aborted bool) {
 	l.maybeInjectTodoReminder()
 	msgs := l.requestMessages()
+	var head []llm.Message
 	if l.in.SystemReminder != "" {
-		msgs = append([]llm.Message{llm.UserText(l.in.SystemReminder)}, msgs...)
+		head = append(head, llm.UserText(l.in.SystemReminder))
+	}
+	if pinned, ok := l.pinnedContextMessage(); ok {
+		head = append(head, pinned)
+	}
+	if len(head) > 0 {
+		msgs = append(head, msgs...)
 	}
 	req := llm.CompletionRequest{
 		System:          l.in.System,

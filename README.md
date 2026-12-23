@@ -63,6 +63,7 @@ Mutating tools (Write/Edit/Bash) prompt for approval unless `-yes` is set. Suppl
 - **Host owns the prompt.** The SDK ships no preset system prompt — `Options.SystemPrompt` is yours. Coding / security-audit prompts live in `examples/`, not the core.
 - **Fail-closed tools.** New tools default to not-read-only, not-concurrency-safe, approval-required. Read-only tools opt in and become eligible for parallel execution.
 - **`iter.Seq2` streaming.** `Prompt` and `Query` are range-over-func iterators; cancellation is via `context.Context`.
+- **Pinned context survives compaction.** `Options.PinnedContext` returns small host-authoritative blocks that are re-sent verbatim before every model request (projected onto the request, never stored in history), so a compaction boundary cannot summarize them away. `Options.MaxTotalTokens` adds a hard input+output token cap checked at the turn boundary, with the same `Settlement` wrap-up as `MaxTurns` / `MaxDuration`.
 
 ## Examples
 

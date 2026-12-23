@@ -170,11 +170,25 @@ type Options struct {
 	// The SDK always injects today's date into the reminder regardless of whether
 	// this is set. Return "" to include only the date.
 	SystemReminderFunc func() string
+	// PinnedContext, when non-nil, returns host-owned blocks that are re-sent
+	// verbatim before every model request in a <pinned-context> message. Unlike
+	// SystemReminderFunc (called once per Prompt), it runs per request, so it can
+	// reflect state that changes mid-run. Pinned blocks never enter conversation
+	// history: compaction cannot summarize them away and the transcript is
+	// unaffected. Use for small authoritative state — goal + acceptance, open
+	// obligations, key evidence cards.
+	PinnedContext func() []string
 
 	MaxTurns int
 	// MaxDuration bounds wall-clock run time, checked at the turn boundary (never
 	// mid-stream), so a run ends cleanly rather than being aborted in flight (0 = off).
 	MaxDuration time.Duration
+	// MaxTotalTokens, when > 0, hard-caps provider-reported tokens for the whole
+	// run (input + output; cache counters are subsets of the input side). Checked
+	// at the turn boundary before the next model call; on hit the loop optionally
+	// runs Settlement and finishes with ReasonTokenBudgetExhausted. Unlike
+	// TokenBudget (an output-token keep-working nudge), this stops the run.
+	MaxTotalTokens int
 	// Settlement, when set with a Prompt, runs a bounded wrap-up phase when a budget
 	// (MaxTurns/MaxDuration) is hit — injecting the prompt and hiding DisabledTools —
 	// so a budget-terminated run checkpoints its findings. See harness.Settlement.
@@ -549,6 +563,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		DynamicBoundary:    s.opts.DynamicBoundary,
 		Messages:           s.messages,
 		SystemReminder:     buildSystemReminder(reminderExtra),
+		PinnedContext:      s.opts.PinnedContext,
 		Tools:              s.registry,
 		DeferredTools:      s.opts.DeferredTools,
 		MaxTokens:          s.opts.MaxTokens,
@@ -570,6 +585,7 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		Hooks:              s.opts.Hooks,
 		Compactor:          s.compactor,
 		TokenBudget:        s.opts.TokenBudget,
+		MaxTotalTokens:     s.opts.MaxTotalTokens,
 		EscalateMaxTokens:  s.opts.EscalateMaxTokens,
 		NonStreaming:       s.opts.NonStreaming,
 	}
