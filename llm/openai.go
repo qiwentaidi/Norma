@@ -18,6 +18,46 @@ type oaMessage struct {
 	ReasoningContent string       `json:"reasoning_content,omitempty"`
 	ToolCalls        []oaToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string       `json:"tool_call_id,omitempty"`
+	// Parts is the multimodal content array. It is only used for user messages
+	// carrying images; when non-empty it replaces Content on the wire.
+	Parts []oaContentPart `json:"-"`
+}
+
+// oaContentPart is one OpenAI chat-content part. ImageURL is an object
+// ({"url": ...}), not a bare string.
+type oaContentPart struct {
+	Type     string      `json:"type"`
+	Text     string      `json:"text,omitempty"`
+	ImageURL *oaImageURL `json:"image_url,omitempty"`
+}
+
+type oaImageURL struct {
+	URL string `json:"url"`
+}
+
+// MarshalJSON emits the regular chat message shape. Keeping Content a string
+// for every non-multimodal message preserves the historical wire format; only
+// an explicit Parts list switches the user content to an array.
+func (m oaMessage) MarshalJSON() ([]byte, error) {
+	var content any
+	if len(m.Parts) > 0 {
+		content = m.Parts
+	} else if m.Content != "" {
+		content = m.Content
+	}
+	return json.Marshal(struct {
+		Role             string       `json:"role"`
+		Content          any          `json:"content,omitempty"`
+		ReasoningContent string       `json:"reasoning_content,omitempty"`
+		ToolCalls        []oaToolCall `json:"tool_calls,omitempty"`
+		ToolCallID       string       `json:"tool_call_id,omitempty"`
+	}{
+		Role:             m.Role,
+		Content:          content,
+		ReasoningContent: m.ReasoningContent,
+		ToolCalls:        m.ToolCalls,
+		ToolCallID:       m.ToolCallID,
+	})
 }
 
 type oaToolCall struct {
@@ -146,15 +186,31 @@ func toOpenAIMessages(system string, msgs []Message) []oaMessage {
 		case RoleUser:
 			var text strings.Builder
 			var toolMsgs []oaMessage
+			var images []string
 			for _, b := range m.Content {
 				switch b.Type {
 				case BlockText:
 					text.WriteString(b.Text)
 				case BlockToolResult:
 					toolMsgs = append(toolMsgs, oaMessage{Role: "tool", ToolCallID: b.ToolUseID, Content: flattenText(b.Content)})
+				case BlockImage:
+					if b.ImageURL != "" {
+						images = append(images, b.ImageURL)
+					}
 				}
 			}
 			out = append(out, toolMsgs...)
+			if len(images) > 0 {
+				parts := make([]oaContentPart, 0, len(images)+1)
+				if s := text.String(); s != "" {
+					parts = append(parts, oaContentPart{Type: "text", Text: s})
+				}
+				for _, url := range images {
+					parts = append(parts, oaContentPart{Type: "image_url", ImageURL: &oaImageURL{URL: url}})
+				}
+				out = append(out, oaMessage{Role: "user", Parts: parts})
+				continue
+			}
 			if s := text.String(); s != "" {
 				out = append(out, oaMessage{Role: "user", Content: s})
 			}

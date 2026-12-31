@@ -25,6 +25,11 @@ const (
 	BlockThinking   BlockType = "thinking"
 	BlockToolUse    BlockType = "tool_use"
 	BlockToolResult BlockType = "tool_result"
+	// BlockImage carries one user-supplied image. ImageURL is an OpenAI-style
+	// image reference: an https URL or a data: URL with base64 payload. The
+	// OpenAI Chat Completions adapter sends it as image_url; providers without
+	// image support reject the request instead of silently dropping it.
+	BlockImage BlockType = "image"
 )
 
 // ContentBlock is one piece of message content. Which fields are populated
@@ -78,6 +83,9 @@ type ContentBlock struct {
 	ToolUseID string         `json:"tool_use_id,omitempty"`
 	Content   []ContentBlock `json:"content,omitempty"`
 	IsError   bool           `json:"is_error,omitempty"`
+
+	// Image: an image attachment supplied by the user.
+	ImageURL string `json:"image_url,omitempty"`
 }
 
 // TextBlock builds a text content block.
@@ -102,6 +110,24 @@ type Message struct {
 // UserText builds a user message with one text block.
 func UserText(s string) Message {
 	return Message{Role: RoleUser, Content: []ContentBlock{TextBlock(s)}}
+}
+
+// ImageBlock builds an image content block from an OpenAI-compatible image
+// URL (https://... or data:image/...;base64,...).
+func ImageBlock(url string) ContentBlock {
+	return ContentBlock{Type: BlockImage, ImageURL: url}
+}
+
+// requestHasImages reports whether any message carries an image block.
+func requestHasImages(msgs []Message) bool {
+	for _, m := range msgs {
+		for _, b := range m.Content {
+			if b.Type == BlockImage {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ToolUses returns the tool_use blocks of a message.

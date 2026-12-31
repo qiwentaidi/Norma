@@ -48,6 +48,9 @@ type anthropicTool struct {
 }
 
 func (p *anthropicProvider) buildBody(req CompletionRequest, stream bool) ([]byte, error) {
+	if requestHasImages(req.Messages) {
+		return nil, fmt.Errorf("image input is not supported by the anthropic provider")
+	}
 	maxTok := req.MaxTokens
 	if maxTok == 0 {
 		maxTok = 8192

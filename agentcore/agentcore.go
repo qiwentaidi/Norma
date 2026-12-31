@@ -509,6 +509,17 @@ type hookFirer interface {
 // final event is KindResult; Session state is updated when the consumer reaches
 // it (FR-07.3).
 func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Event, error] {
+	return s.prompt(ctx, input, nil)
+}
+
+// PromptWithImages is Prompt with image attachments on the user message. Every
+// image URL is an OpenAI-compatible reference (https or data:). Providers that
+// cannot accept images reject the request instead of dropping them.
+func (s *Session) PromptWithImages(ctx context.Context, input string, imageURLs []string) iter.Seq2[harness.Event, error] {
+	return s.prompt(ctx, input, imageURLs)
+}
+
+func (s *Session) prompt(ctx context.Context, input string, imageURLs []string) iter.Seq2[harness.Event, error] {
 	// Auto-inject memories relevant to this prompt (Phase 4).
 	if s.opts.Memory != nil && s.opts.Memory.AutoInject && s.opts.Memory.Store != nil {
 		max := s.opts.Memory.MaxInject
@@ -548,6 +559,20 @@ func (s *Session) Prompt(ctx context.Context, input string) iter.Seq2[harness.Ev
 		}
 	}
 	userMsg := llm.UserText(input)
+	if len(imageURLs) > 0 {
+		blocks := make([]llm.ContentBlock, 0, len(imageURLs)+1)
+		if input != "" {
+			blocks = append(blocks, llm.TextBlock(input))
+		}
+		for _, url := range imageURLs {
+			if url != "" {
+				blocks = append(blocks, llm.ImageBlock(url))
+			}
+		}
+		if len(blocks) > 0 {
+			userMsg = llm.Message{Role: llm.RoleUser, Content: blocks}
+		}
+	}
 	s.messages = append(s.messages, userMsg)
 	if s.writer != nil {
 		s.writer.RecordMessage(userMsg, llm.Usage{})

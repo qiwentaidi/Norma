@@ -62,6 +62,9 @@ type orTool struct {
 }
 
 func (p *openaiResponsesProvider) buildBody(req CompletionRequest, stream bool) ([]byte, error) {
+	if requestHasImages(req.Messages) {
+		return nil, fmt.Errorf("image input is not supported by the openai-responses provider")
+	}
 	body := orReq{
 		Model:           p.cfg.Model,
 		Instructions:    joinSystem(req.System),
