@@ -24,7 +24,7 @@ func (o *overflowState) arm(configured int) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.armed = true
-	if o.learnedWindow == 0 {
+	if o.learnedWindow == 0 || (configured > 0 && configured < o.learnedWindow) {
 		o.learnedWindow = configured
 	}
 }
