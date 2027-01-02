@@ -189,6 +189,11 @@ type Options struct {
 	// runs Settlement and finishes with ReasonTokenBudgetExhausted. Unlike
 	// TokenBudget (an output-token keep-working nudge), this stops the run.
 	MaxTotalTokens int
+
+	// UsageLimit receives the usage delta of each successful model response,
+	// including an empty delta when metering is absent. A nonempty reason
+	// stops further requests, including settlement, after recording the turn.
+	UsageLimit func(llm.Usage) harness.TerminalReason
 	// Settlement, when set with a Prompt, runs a bounded wrap-up phase when a budget
 	// (MaxTurns/MaxDuration) is hit — injecting the prompt and hiding DisabledTools —
 	// so a budget-terminated run checkpoints its findings. See harness.Settlement.
@@ -611,6 +616,7 @@ func (s *Session) prompt(ctx context.Context, input string, imageURLs []string) 
 		Compactor:          s.compactor,
 		TokenBudget:        s.opts.TokenBudget,
 		MaxTotalTokens:     s.opts.MaxTotalTokens,
+		UsageLimit:         s.opts.UsageLimit,
 		EscalateMaxTokens:  s.opts.EscalateMaxTokens,
 		NonStreaming:       s.opts.NonStreaming,
 	}

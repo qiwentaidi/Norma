@@ -109,6 +109,11 @@ type QueryInput struct {
 	// ReasonTokenBudgetExhausted) and finishes. Unlike TokenBudget, this is a
 	// stop, not a keep-working nudge; the two can be set together.
 	MaxTotalTokens int
+
+	// UsageLimit receives the usage delta of each successful model response,
+	// including an empty delta when metering is absent. A nonempty reason
+	// stops further requests, including settlement, after recording the turn.
+	UsageLimit func(llm.Usage) TerminalReason
 	// EscalateMaxTokens, when true, first retries a max_tokens truncation with a
 	// raised output cap (64k) before falling back to resume-recovery.
 	EscalateMaxTokens bool
@@ -489,6 +494,14 @@ func (l *loop) run() {
 			}
 		}
 		toolUses := asst.ToolUses()
+		var limitReason TerminalReason
+		if l.in.UsageLimit != nil {
+			limitReason = l.in.UsageLimit(turnUsage)
+			if limitReason != "" && len(toolUses) == 0 {
+				l.finish(limitReason, nil, asst.Text())
+				return
+			}
+		}
 
 		// max_tokens truncation with no tool calls → escalate / resume-recovery.
 		// These continuations are retries of the same turn (they do not advance
@@ -564,6 +577,10 @@ func (l *loop) run() {
 		// Parent-ctx cancellation (pause / planner kill / shutdown) → real abort, no wrap-up.
 		if l.ctx.Err() != nil {
 			l.finish(ReasonAbortedTools, l.ctx.Err(), "")
+			return
+		}
+		if limitReason != "" {
+			l.finish(limitReason, nil, "")
 			return
 		}
 		// aborted with the parent still alive ⇒ the run's own MaxDuration deadline (on
